@@ -1,0 +1,102 @@
+
+; move_a.asm — PC-1251: 液晶の右端から左端へ「A」を1桁ずつ動かす
+; ・字形は自前(5バイト)。ROMルーチンを呼ばないので ROM の有無に依存しない。
+; ・液晶の位置はドット列番号 p(0〜119)で扱う。列 p の液晶RAM番地は
+; p < 60  : F800 + p          (左12桁は番地の増える向き)
+; p >= 60 : F87B - (p-60) = F8B7 - p   (右12桁は番地の減る向き)
+; DYS(Y←Y-1, (Y)←A)で書くため、Y = 番地+1 を作る。
+; ・待ち時間は 2ms タイマ(TEST 02)で数えるので、CPU速度に依存しない。
+; ・ON(BRK)キーで途中終了。
+; 内部RAMの使い方: K(08h)=いまの左端の列 p0、M(0Ah)=描いている列 p、
+; X=字形の読み出し位置-1、Y=液晶RAMの書き込み位置+1、I=列のカウンタ
+; 検証(リポジトリのルートで。sc61 = uv run python .claude/skills/sc61box/scripts/sc61.py):
+; sc61 run move_a/move_a.asm --seconds 5 --expect-stop rtn --expect-lcd "A" --expect-mem F800=7E0909097E
+; uv run python move_a/check_frames.py move_a/move_a.asm     (24コマの位置と間隔)
+; sc61 basic move_a/move_a_loader.bas --seconds 20 --expect-var S=10311   (POKE ローダ)
+C000 02 01     ; LIA 01             START: Cポート: ビット0=1 表示ON(CALL直後は表示OFFのため)
+C002 12 5F     ; LIP 5F
+C004 DB        ; EXAM
+C005 DF        ; OUTC
+C006 23        ; CLRA               液晶のドット部分(左右 60 バイトずつ)を消す。記号(F83C〜F83E)は残す
+C007 00 3B     ; LII 3B
+C009 10 F8 00  ; LIDP F800
+C00C 1F        ; FILD
+C00D 00 3B     ; LII 3B
+C00F 10 F8 40  ; LIDP F840
+C012 1F        ; FILD
+C013 02 C0     ; LIA C0  (hi(FONT_A)) XH = 字形の上位(字形と空白は同じページ: 下の lo() でアセンブラが検査)
+C015 85        ; LP 05
+C016 DB        ; EXAM
+C017 02 73     ; LIA 73  (START_P)  K = p0 = 115(右端の桁)
+C019 88        ; LP 08
+C01A DB        ; EXAM
+C01B 02 70     ; LIA 70  (lo(FONT_A-1)) FRAME: X = 「A」の字形 - 1
+C01D 84        ; LP 04
+C01E DB        ; EXAM
+C01F 78 C0 44  ; CALL C044  (DRAW)  p0 の位置に「A」を描く
+C022 00 31     ; LII 31  (DLY-1)
+C024 78 C0 69  ; CALL C069  (DELAY) 約100ms 待つ
+C027 6B 08     ; TEST 08            ON(BRK)キーが押されていたら終わる
+C029 28 19     ; JRNZP DONE
+C02B 88        ; LP 08
+C02C 59        ; LDM                A = p0
+C02D 67 00     ; CPIA 00
+C02F 38 0E     ; JRZP ARRIVE        左端(p0=0)に着いた
+C031 02 75     ; LIA 75  (lo(BLANK-1)) X = 空白 - 1
+C033 84        ; LP 04
+C034 DB        ; EXAM
+C035 78 C0 44  ; CALL C044  (DRAW)  いまの「A」を消す
+C038 02 05     ; LIA 05  (STEP)
+C03A 88        ; LP 08
+C03B 45        ; SBM                p0 = p0 - STEP(1桁左へ)
+C03C 2D 22     ; JRM FRAME
+C03E 00 F9     ; LII F9  (HOLD-1)   ARRIVE:
+C040 78 C0 69  ; CALL C069  (DELAY) 左端で少し止める(BASIC に戻ると表示が書き換わるため)
+C043 37        ; RTN                DONE:
+; DRAW: 列 K(=p0)から5列に、X+1 からの5バイトを書く。I, M, Y, A を壊す
+C044 88        ; LP 08              DRAW:
+C045 59        ; LDM                A = p0
+C046 8A        ; LP 0A
+C047 DB        ; EXAM               M = p = p0
+C048 02 F8     ; LIA F8
+C04A 87        ; LP 07
+C04B DB        ; EXAM               YH = F8
+C04C 00 04     ; LII 04             5列(4+1回)
+C04E 8A        ; LP 0A              DCOL:
+C04F 59        ; LDM                A = p
+C050 67 3C     ; CPIA 3C
+C052 3A 0B     ; JRCP DLEFT         p < 60 なら左半分
+C054 02 B8     ; LIA B8             右半分: YL = B8 - p (= F8B7-p の下位 + 1)
+C056 86        ; LP 06
+C057 DB        ; EXAM
+C058 8A        ; LP 0A
+C059 59        ; LDM                A = p
+C05A 86        ; LP 06
+C05B 45        ; SBM                YL = B8 - p
+C05C 2C 04     ; JRP DPUT
+C05E 42        ; INCA               DLEFT: 左半分: YL = p + 1
+C05F 86        ; LP 06
+C060 DB        ; EXAM
+C061 24        ; IXL                DPUT: A = 次の字形バイト
+C062 27        ; DYS                Y = Y-1、(Y) = A
+C063 8A        ; LP 0A
+C064 4A        ; INCM               p = p + 1
+C065 41        ; DECI
+C066 2B 19     ; JRNCM DCOL
+C068 37        ; RTN
+; DELAY: 2ms タイマのフラグを I+1 回数える(約 2ms × (I+1))
+C069 6B 02     ; TEST 02            DELAY:
+C06B 39 03     ; JRZM DELAY         フラグが立つまで待つ(読むとフラグは消える)
+C06D 41        ; DECI
+C06E 2B 06     ; JRNCM DELAY
+C070 37        ; RTN
+; 字形: 1バイト = 縦1列、ビット0 が上。 「A」
+; .###.
+; #...#
+; #...#
+; #####
+; #...#
+; #...#
+; #...#
+C071 7E 09 09 09 7E  ; FONT_A:
+C076 00 00 00 00 00  ; BLANK:
