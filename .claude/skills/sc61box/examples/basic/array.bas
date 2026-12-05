@@ -1,0 +1,11 @@
+# title: 配列(DIM)と READ/DATA の確認
+# DATAの5つの数を配列に読み、合計と最大を出す。T=150、M=50
+10 DIM X(4)
+20 T=0:M=0
+30 FOR I=0 TO 4
+40 READ X(I)
+50 T=T+X(I)
+60 IF X(I)>M LET M=X(I)
+70 NEXT I
+80 PRINT T;M
+90 DATA 10,50,20,40,30
