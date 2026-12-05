@@ -1,0 +1,2 @@
+repo commit: 22e5e23b0df36d5a6025f7132eb0d961e7c25a7f 0.7.10: LCD contrast
+sc61box version: 0.7.10
