@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PC-1251 LCD ドットパターンエディタ</title>
+<style>
+  :root {
+    --bg: #f4f3ef;
+    --panel: #ffffff;
+    --ink: #222;
+    --muted: #666;
+    --line: #d8d6cf;
+    --lcd-bg: #b9c4a4;      /* 液晶の地の色 */
+    --lcd-off: #aab693;     /* 消えているドット */
+    --lcd-on: #1f2a1a;      /* 点いているドット */
+    --accent: #2f5d8a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px;
+    font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+    background: var(--bg); color: var(--ink);
+  }
+  h1 { font-size: 1.3rem; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: .9rem; margin: 0 0 20px; }
+  .wrap { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px;
+  }
+  .panel h2 { font-size: 1rem; margin: 0 0 12px; }
+
+  /* 編集グリッド: 左端にビット番号、下に列ごとの16進 */
+  .editor { display: grid; grid-template-columns: auto repeat(5, 44px); gap: 4px; align-items: center; }
+  .rowlabel, .collabel {
+    font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .75rem; color: var(--muted);
+    text-align: center;
+  }
+  .rowlabel { padding-right: 6px; text-align: right; }
+  .dot {
+    width: 44px; height: 44px; border-radius: 4px;
+    background: var(--lcd-off); border: 1px solid #98a382;
+    cursor: pointer; user-select: none;
+  }
+  .dot.on { background: var(--lcd-on); border-color: var(--lcd-on); }
+  .dot:hover { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .colhex {
+    font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .95rem; font-weight: 600;
+    text-align: center; padding-top: 4px;
+  }
+  .editor-bg { background: var(--lcd-bg); padding: 12px; border-radius: 6px; display: inline-block; }
+
+  /* 実寸イメージのプレビュー */
+  .preview { display: inline-grid; grid-template-columns: repeat(5, 6px); gap: 1px;
+             background: var(--lcd-bg); padding: 8px; border-radius: 4px; }
+  .preview div { width: 6px; height: 6px; background: var(--lcd-off); }
+  .preview div.on { background: var(--lcd-on); }
+
+  .hexbox {
+    font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 1.05rem;
+    background: #f7f7f4; border: 1px solid var(--line); border-radius: 6px;
+    padding: 8px 10px; margin: 4px 0 10px; word-break: break-all; min-width: 300px;
+  }
+  label.fmt { display: block; font-size: .85rem; color: var(--muted); }
+  label.fmt input { margin-right: 6px; }
+  .buttons { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  button {
+    font: inherit; padding: 8px 16px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--accent); background: var(--accent); color: #fff;
+  }
+  button.secondary { background: #fff; color: var(--accent); }
+  button:hover { filter: brightness(1.1); }
+  #status { font-size: .85rem; color: var(--accent); min-height: 1.2em; margin-top: 8px; }
+  table.bits { border-collapse: collapse; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .85rem; }
+  table.bits td, table.bits th { border: 1px solid var(--line); padding: 2px 8px; text-align: center; }
+  .note { font-size: .8rem; color: var(--muted); line-height: 1.6; max-width: 420px; }
+</style>
+</head>
+<body>
+<h1>PC-1251 LCD ドットパターンエディタ(1文字 5×7)</h1>
+<p class="sub">ドットをクリックでON/OFF。押したままなぞると連続して塗れます。</p>
+
+<div class="wrap">
+  <div class="panel">
+    <h2>編集</h2>
+    <div class="editor-bg"><div class="editor" id="editor"></div></div>
+  </div>
+
+  <div class="panel">
+    <h2>16進データ</h2>
+    <div class="hexbox" id="hex" aria-live="polite"></div>
+    <label class="fmt"><input type="radio" name="fmt" value="plain" checked>連続16進(sc61 の <code>--poke</code> 形式)</label>
+    <label class="fmt"><input type="radio" name="fmt" value="db">アセンブラ(<code>DB &amp;7C,…</code>)</label>
+    <label class="fmt"><input type="radio" name="fmt" value="poke">BASIC(<code>POKE &amp;F800,&amp;7C,…</code>:左端の桁)</label>
+    <label class="fmt"><input type="radio" name="fmt" value="c">C 配列(<code>0x7C, …</code>)</label>
+    <div class="buttons">
+      <button id="copy">クリップボードにコピー</button>
+      <button id="clear" class="secondary">クリア</button>
+    </div>
+    <div id="status"></div>
+
+    <h2 style="margin-top:20px">プレビュー(実機の見え方のイメージ)</h2>
+    <div class="preview" id="preview"></div>
+
+    <h2 style="margin-top:20px">列ごとのビット</h2>
+    <table class="bits" id="bits"></table>
+  </div>
+
+  <div class="panel note">
+    <h2>データの形式(PC-1251 の液晶RAM)</h2>
+    1文字 = 横5列 × 縦7ドット = <b>5バイト</b>。<br>
+    1バイトが縦1列で、<b>ビット0が一番上</b>、ビット6が一番下(ビット7は未使用で常に0)。<br>
+    バイトは左の列から順に並ぶ。<br>
+    液晶RAMの左12桁は F800 から番地の増える向き(桁 k は F800+5k から5バイト)。
+    右12桁は F87B から番地の減る向きなので、右半分に置くときはこの5バイトを F87B−5k から下へ書く。<br>
+    表示には Cポートのビット0 = 1(表示ON)が必要。
+  </div>
+</div>
+
+<script>
+// ---- 定数: PC-1251 の1文字は 5列 × 7行 ----
+const COLS = 5;
+const ROWS = 7;
+
+// ---- 状態: 列ごとのバイト値(ビット0 = 上の行) ----
+const columns = new Array(COLS).fill(0);
+
+const editorEl = document.getElementById("editor");
+const previewEl = document.getElementById("preview");
+const hexEl = document.getElementById("hex");
+const bitsEl = document.getElementById("bits");
+const statusEl = document.getElementById("status");
+
+const dotEls = [];     // dotEls[row][col]
+const previewEls = []; // previewEls[row][col]
+const colHexEls = [];
+
+function hex2(v) { return v.toString(16).toUpperCase().padStart(2, "0"); }
+
+// ---- グリッドの組み立て ----
+function build() {
+  for (let r = 0; r < ROWS; r++) {
+    const label = document.createElement("div");
+    label.className = "rowlabel";
+    label.textContent = "bit" + r;
+    editorEl.appendChild(label);
+    dotEls.push([]);
+    for (let c = 0; c < COLS; c++) {
+      const d = document.createElement("div");
+      d.className = "dot";
+      d.dataset.row = r;
+      d.dataset.col = c;
+      d.title = `列${c} / bit${r}`;
+      editorEl.appendChild(d);
+      dotEls[r].push(d);
+    }
+  }
+  // 最下段: 列ごとの16進
+  editorEl.appendChild(document.createElement("div"));
+  for (let c = 0; c < COLS; c++) {
+    const h = document.createElement("div");
+    h.className = "colhex";
+    editorEl.appendChild(h);
+    colHexEls.push(h);
+  }
+  // プレビュー(行優先で並べる)
+  for (let r = 0; r < ROWS; r++) {
+    previewEls.push([]);
+    for (let c = 0; c < COLS; c++) {
+      const p = document.createElement("div");
+      previewEl.appendChild(p);
+      previewEls[r].push(p);
+    }
+  }
+}
+
+// ---- ドットの読み書き ----
+function getDot(r, c) { return (columns[c] >> r) & 1; }
+function setDot(r, c, on) {
+  if (on) columns[c] |= (1 << r);
+  else columns[c] &= ~(1 << r);
+}
+
+// ---- 出力文字列(選んだ形式) ----
+function formatHex(fmt) {
+  const h = columns.map(hex2);
+  switch (fmt) {
+    case "db":   return "DB " + h.map(x => "&" + x).join(",");
+    case "poke": return "POKE &F800," + h.map(x => "&" + x).join(",");
+    case "c":    return h.map(x => "0x" + x).join(", ");
+    default:     return h.join("");
+  }
+}
+function currentFormat() {
+  return document.querySelector('input[name="fmt"]:checked').value;
+}
+
+// ---- 画面の更新(状態 → 表示) ----
+function render() {
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const on = getDot(r, c) === 1;
+      dotEls[r][c].classList.toggle("on", on);
+      previewEls[r][c].classList.toggle("on", on);
+    }
+  }
+  for (let c = 0; c < COLS; c++) colHexEls[c].textContent = hex2(columns[c]);
+  hexEl.textContent = formatHex(currentFormat());
+
+  let rows = "<tr><th>列</th>" + columns.map((_, c) => `<th>${c}</th>`).join("") + "</tr>";
+  rows += "<tr><th>2進(b6…b0)</th>" + columns.map(v => `<td>${v.toString(2).padStart(7, "0")}</td>`).join("") + "</tr>";
+  rows += "<tr><th>16進</th>" + columns.map(v => `<td>${hex2(v)}</td>`).join("") + "</tr>";
+  bitsEl.innerHTML = rows;
+}
+
+// ---- マウス操作: 押した点を反転し、ドラッグ中は同じ値で塗る ----
+let painting = false;
+let paintValue = true;
+
+editorEl.addEventListener("pointerdown", (e) => {
+  const d = e.target.closest(".dot");
+  if (!d) return;
+  e.preventDefault();
+  const r = +d.dataset.row, c = +d.dataset.col;
+  paintValue = getDot(r, c) === 0;   // 最初の点を反転した値で以後を塗る
+  setDot(r, c, paintValue);
+  painting = true;
+  render();
+});
+editorEl.addEventListener("pointerover", (e) => {
+  if (!painting) return;
+  const d = e.target.closest(".dot");
+  if (!d) return;
+  setDot(+d.dataset.row, +d.dataset.col, paintValue);
+  render();
+});
+window.addEventListener("pointerup", () => { painting = false; });
+editorEl.addEventListener("dragstart", (e) => e.preventDefault());
+
+// ---- ボタン ----
+document.getElementById("clear").addEventListener("click", () => {
+  columns.fill(0);
+  render();
+  showStatus("クリアしました");
+});
+
+document.getElementById("copy").addEventListener("click", async () => {
+  const text = formatHex(currentFormat());
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (_) {
+    // file:// などで Clipboard API が使えないときの代わり
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    if (!ok) { showStatus("コピーできませんでした。手で選択してコピーしてください"); return; }
+  }
+  showStatus("コピーしました: " + text);
+});
+
+document.querySelectorAll('input[name="fmt"]').forEach(el => el.addEventListener("change", render));
+
+let statusTimer = null;
+function showStatus(msg) {
+  statusEl.textContent = msg;
+  clearTimeout(statusTimer);
+  statusTimer = setTimeout(() => { statusEl.textContent = ""; }, 3000);
+}
+
+build();
+render();
+</script>
+</body>
+</html>
